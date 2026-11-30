@@ -163,7 +163,7 @@ with Skeleton's.
 | Module | Skeleton | SwitchTester | LED_Strip | Note |
 |---|---|---|---|---|
 | `logging` | yes | yes | yes | byte-identical across all three |
-| `uart_stream` | yes | yes | yes* | Per-family-header version (Skeleton `e2340be`) re-vendored into SwitchTester and LED_Strip 2026-11-29, byte-identical, both build 0/0 — **build-verified only**, neither board was on the bench. *LED_Strip is the first G4 user of `uart_stream_family_g4.h`, so its **live test is still owed** (backlog 7a). Also carried by **F103_Skeleton** (F1 header, bench-verified 2026-11-29). **Not** the mirror project: it runs an older, customized pre-vendorable fork and must not be synced. **LSP_9oz_LLD** uses the vendorable module and will need an STM32WL55 family header. |
+| `uart_stream` | yes | yes | yes* | Per-family-header version (Skeleton `e2340be`) re-vendored into SwitchTester and LED_Strip 2026-11-29, byte-identical, both build 0/0 — **build-verified only**, neither board was on the bench. *LED_Strip is the first G4 user of `uart_stream_family_g4.h`, so its **live test is still owed** (backlog 7a). Also carried by **F103_Skeleton** (F1 header, bench-verified 2026-11-29). **Not** the mirror project: it runs an older, customized pre-vendorable fork and must not be synced. **LSP_9oz_LLD** (STM32WL55, CM4 core) re-vendored 2026-11-29 with the new `_wl.h` header — build-verified only, live test owed. |
 | `automation_console` | yes | yes | **not yet, deferred** | long-term intent to migrate; blocked on the host-script cost, see below |
 | `menusystem` | yes | yes | yes | `App/menusystem/` in all three, byte-identical (reconciled 2026-08-14); canonical is LED_Strip's `x_type`/`c_key`/`pfn_` naming + Doxygen + option-bitfield (backlog 5) |
 | `stdio_retarget` | yes | yes | **not yet, deferred** | not a vendored module anywhere yet; LED_Strip uses `syscalls_vfs.c` + `__io_*`. Assessed in S4 (`logging-api-plan.md`); LED_Strip-side plan and consumer audit in that project's `Docs/planning/stdio-retarget-migration-plan.md`. Behind 7a |
@@ -216,11 +216,11 @@ Established during the 2026-08-08 migration; config header added 2026-08-12.
 - **Per-family register headers ship with the module (2026-11-29).** Everything
   family-specific about the USART — register/bit names, error and TC clearing, the LPUART
   and OVER8 tests, the kernel-clock map — lives in `App/uart_stream/uart_stream_family_<fam>.h`
-  (`_g0`, `_g4`, `_f1`), so `uart_stream.c` itself names no family register. Selection, at
+  (`_g0`, `_g4`, `_f1`; `_wl` added the same day for LSP_9oz_LLD), so `uart_stream.c` itself names no family register. Selection, at
   the top of `uart_stream.c`: the adopter's `UART_STREAM_FAMILY_HEADER` override (config
-  header) **first**, then the CMSIS family macro (`STM32G0`/`STM32G4`/`STM32F1`), else a
+  header) **first**, then the CMSIS family macro (`STM32G0`/`STM32G4`/`STM32WL`/`STM32F1`), else a
   hard `#error` — no silent fallback. A CONTRACT block there lists what a family header
-  must define; an incomplete one also `#error`s. G0 and G4 share the FIFO-capable IP via
+  must define; an incomplete one also `#error`s. G0, G4 and WL share the FIFO-capable IP via
   the internal `uart_stream_usart_fifo.h` and differ only in their clock map; `_f1.h` is the
   legacy-IP (SR/DR) header and the starting point for F2/F4/L1. Supported families stay
   vendored (never edited); only an unsupported family puts a file in the port tier.
