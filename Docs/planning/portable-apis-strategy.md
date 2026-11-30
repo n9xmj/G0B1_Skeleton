@@ -163,7 +163,7 @@ with Skeleton's.
 | Module | Skeleton | SwitchTester | LED_Strip | Note |
 |---|---|---|---|---|
 | `logging` | yes | yes | yes | byte-identical across all three |
-| `uart_stream` | yes | yes | yes* | *LED_Strip re-vendored 2026-08-12, **live test owed** (backlog 7a) |
+| `uart_stream` | yes | yes | yes* | Per-family-header version (Skeleton `e2340be`) re-vendored into SwitchTester and LED_Strip 2026-11-29, byte-identical, both build 0/0 — **build-verified only**, neither board was on the bench. *LED_Strip is the first G4 user of `uart_stream_family_g4.h`, so its **live test is still owed** (backlog 7a). Also carried by **F103_Skeleton** (F1 header, bench-verified 2026-11-29). **Not** the mirror project: it runs an older, customized pre-vendorable fork and must not be synced. **LSP_9oz_LLD** uses the vendorable module and will need an STM32WL55 family header. |
 | `automation_console` | yes | yes | **not yet, deferred** | long-term intent to migrate; blocked on the host-script cost, see below |
 | `menusystem` | yes | yes | yes | `App/menusystem/` in all three, byte-identical (reconciled 2026-08-14); canonical is LED_Strip's `x_type`/`c_key`/`pfn_` naming + Doxygen + option-bitfield (backlog 5) |
 | `stdio_retarget` | yes | yes | **not yet, deferred** | not a vendored module anywhere yet; LED_Strip uses `syscalls_vfs.c` + `__io_*`. Assessed in S4 (`logging-api-plan.md`); LED_Strip-side plan and consumer audit in that project's `Docs/planning/stdio-retarget-migration-plan.md`. Behind 7a |
