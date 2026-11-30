@@ -19,26 +19,38 @@
  *
  * @section uart_stream_portability STM32-family portability
  *
- * Two of the three usual sources of family coupling are designed out: the NVIC
- * vector map lives entirely in the application-owned target table (below), and
- * everything else goes through the family-uniform HAL API
- * (@c UART_HandleTypeDef, @c HAL_UART_IRQHandler, @c HAL_GetTick). The one
- * remaining coupling is the register-level ISR path in @c v_uart_stream_service,
- * which assumes the **FIFO-capable USART IP**: the @c ISR / @c TDR / @c RDR /
- * @c ICR register model and the FIFO-era bit names
- * (@c USART_ISR_RXNE_RXFNE, @c USART_ISR_TXE_TXFNF,
- * @c USART_CR1_RXNEIE_RXFNEIE, the @c *CF clear flags).
+ * Family coupling has three sources, and each has one home:
  *
- * That IP is shared by G0/C0/G4/L4/L5/U5/H5/H7/WB/WL - so a move to, e.g., an
- * STM32H723 is a near-drop-in: new target table, register path unchanged. The
- * legacy USARTv1 families (F1/F2/F4/F7/L1) use @c SR / @c DR and unsuffixed bit
- * names; porting to one of those means remapping that one register surface,
- * which is fenced off and flagged in @c v_uart_stream_service.
+ * - **The NVIC vector map** lives in the application-owned target table
+ *   (below) -- per PART, so it is a port file.
+ * - **The USART register surface and kernel-clock map** live in a per-FAMILY
+ *   header shipped with this module: @c uart_stream_family_g0.h, @c _g4.h and
+ *   @c _f1.h today. @c uart_stream.c picks one from the CMSIS family macro
+ *   (@c STM32G0 / @c STM32G4 / @c STM32F1); the module's own code carries no
+ *   family-specific register or bit names.
+ * - **Everything else** goes through the family-uniform HAL API
+ *   (@c UART_HandleTypeDef, @c HAL_UART_IRQHandler, @c HAL_GetTick).
+ *
+ * G0 and G4 share the FIFO-capable USART IP (@c ISR / @c RDR / @c TDR / @c ICR),
+ * so both family headers include @c uart_stream_usart_fifo.h and differ only in
+ * their clock map; C0/L4+/L5/U5/H5/H7/WB/WL are the same IP and need just a
+ * family header of the same shape. The F1 is the legacy IP (@c SR / @c DR,
+ * no FIFO, errors cleared by "read SR then DR", no LPUART, no OVER8), so its
+ * header is self-contained; F2/F4/L1 would start from it.
+ *
+ * **Unsupported family, or a quirk of a supported one:** define
+ * @c UART_STREAM_FAMILY_HEADER in @c uart_stream_config.h as a quoted file name,
+ * and supply that header in your own include path. It is checked BEFORE the
+ * automatic selection, so it also overrides a supported family. It must satisfy
+ * the CONTRACT listed at the selector in @c uart_stream.c; an incomplete one, or
+ * a family with no header and no override, stops the build with an @c #error
+ * rather than compiling a wrong register map.
  *
  * @section uart_stream_adopt Integrating into a new target
  *
- * Everything MCU-specific lives in one application-owned table, so this module
- * carries no per-target conditionals.
+ * Everything PART-specific lives in one application-owned table, and
+ * everything FAMILY-specific in the shipped family headers, so this module's
+ * code carries no per-target conditionals.
  *
  * -# **Initialise the UART with CubeMX/HAL as usual.** Baud, word length and
  *    parity are yours. Enabling the peripheral's NVIC channel in CubeMX is

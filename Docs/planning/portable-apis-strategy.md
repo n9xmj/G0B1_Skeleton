@@ -210,10 +210,24 @@ Established during the 2026-08-08 migration; config header added 2026-08-12.
   and nothing else from the application — the `main.h` they used to carry is gone.
   It holds `UART_STREAM_MAX_INSTANCES`, the two flush timeouts, the blocking-write
   deadline, and **the family header** (below).
-- **The family header is the adopter's line to edit.** The module is HAL-based, so it
+- **The family HAL header is the adopter's line to edit.** The module is HAL-based, so it
   needs ST's header for the series it builds against; the config header is the only place
-  that name appears. Note this is the FIRST of two family boundaries — the second is the
-  clock-mux selector list in `u32_uart_stream_kernel_clock()`.
+  that name appears.
+- **Per-family register headers ship with the module (2026-11-29).** Everything
+  family-specific about the USART — register/bit names, error and TC clearing, the LPUART
+  and OVER8 tests, the kernel-clock map — lives in `App/uart_stream/uart_stream_family_<fam>.h`
+  (`_g0`, `_g4`, `_f1`), so `uart_stream.c` itself names no family register. Selection, at
+  the top of `uart_stream.c`: the adopter's `UART_STREAM_FAMILY_HEADER` override (config
+  header) **first**, then the CMSIS family macro (`STM32G0`/`STM32G4`/`STM32F1`), else a
+  hard `#error` — no silent fallback. A CONTRACT block there lists what a family header
+  must define; an incomplete one also `#error`s. G0 and G4 share the FIFO-capable IP via
+  the internal `uart_stream_usart_fifo.h` and differ only in their clock map; `_f1.h` is the
+  legacy-IP (SR/DR) header and the starting point for F2/F4/L1. Supported families stay
+  vendored (never edited); only an unsupported family puts a file in the port tier.
+  Verified: the G0 refactor produced instruction-identical `uart_stream.o` before the one
+  deliberate logic change (error bits accumulated across all status reads — the F1 clears
+  them as a side effect of the RX drain); F1 and G4 compile clean with `-Wall -Wextra`
+  against their real HALs. F1 and G4 are **not yet bench-verified**.
 - **CubeIDE indexer trap, measured 2026-08-12.** Writing `#include "stm32g0xx_hal.h"` in
   a config header under `App/Inc` takes CDT from 3 unresolved inclusions / 0.13%
   unresolved names to 21 / 2.1% — a Problems view full of phantoms against an image that
@@ -229,12 +243,11 @@ Established during the 2026-08-08 migration; config header added 2026-08-12.
   returns the rate actually achieved. The flush's TC wait is derived from that rate, so
   `UART_STREAM_FLUSH_TC_TIMEOUT_MS` is a floor rather than the bound.
 
-- **Module bundle:** `App/uart_stream/{uart_stream.c,uart_stream.h,queue.c,queue.h}` —
-  family-neutral **except** the register-surface port boundary in `v_uart_stream_service`, which
-  assumes the FIFO-capable USART IP (ISR/TDR/RDR/ICR + `_RXFNE`/`_TXFNF` bit names).
-  G0/C0/G4/L4/L5/U5/H5/H7/WB/WL share it (STM32H723 is a near-drop-in); legacy USARTv1
-  (F1/F2/F4/F7/L1) needs that one surface remapped. Contract + boundary are documented in the
-  header and at the function.
+- **Module bundle:** `App/uart_stream/{uart_stream.c,uart_stream.h,queue.c,queue.h}` plus
+  the family headers above. The `.c`/`.h` pair is family-neutral. (Before 2026-11-29 this
+  note said a legacy-IP port needed only "one register surface" remapped; in fact the F1
+  also broke the flush/TX-busy status reads, `IS_LPUART_INSTANCE`, `USART_CR1_OVER8` and
+  the kernel-clock selector — all now behind the family header.)
 - **Target table is app-owned and PART-NAMED:** `uart_stream_target_g0b1.c` (convention:
   `_<part>` suffix). It declares the 8 G0B1 UART handles `__attribute__((weak))`, so ONE
   file lists them all; a UART the build doesn't provision links to NULL and is inert (no

@@ -11,6 +11,62 @@
 #include "uart_stream.h"
 
 /*==============================================================================
+ * Family header selection
+ *
+ * Everything family-specific about the USART register surface lives in one
+ * header per STM32 family, shipped in this directory. Selection order:
+ *
+ *   1. UART_STREAM_FAMILY_HEADER, if uart_stream_config.h defines it -- the
+ *      adopter's override, for an unsupported family or a quirk of a supported
+ *      one. Its value is a quoted file name: "my_uart_stream_family.h".
+ *   2. The CMSIS family macro (STM32G0 / STM32G4 / STM32F1), which ST's series
+ *      header defines once uart_stream_config.h has pulled the HAL in.
+ *   3. Otherwise a hard #error. A wrong register map would compile and fail at
+ *      run time, so there is deliberately no silent default.
+ *
+ * CONTRACT -- what every family header (shipped or adopter-written) defines:
+ *
+ *   UART_STREAM_REG_STATUS(reg)    status register, read      (ISR / SR)
+ *   UART_STREAM_REG_RX_DATA(reg)   receive data, read         (RDR / DR)
+ *   UART_STREAM_REG_TX_DATA(reg)   transmit data, lvalue      (TDR / DR)
+ *   UART_STREAM_SR_RXNE            status bit: RX data available
+ *   UART_STREAM_SR_TXE             status bit: TX data register has room
+ *   UART_STREAM_SR_TC              status bit: transmission complete
+ *   UART_STREAM_SR_ERRORS          status bits: ORE | FE | NE | PE
+ *   UART_STREAM_CR1_RXNEIE         CR1 bit: RX interrupt enable
+ *   UART_STREAM_CR1_TXEIE          CR1 bit: TX-empty interrupt enable
+ *   UART_STREAM_IS_LPUART(reg)     nonzero for a 256x fixed-point-BRR LPUART
+ *   UART_STREAM_IS_OVER8(reg)      nonzero when oversampling by 8
+ *   void     v_uart_stream_family_clear_errors(USART_TypeDef *)
+ *   void     v_uart_stream_family_clear_tc(USART_TypeDef *)
+ *   uint32_t u32_uart_stream_family_kernel_clock(USART_TypeDef *)  -- Hz
+ *
+ * The three functions are expected to be static inline. USART_CR1_UE is used
+ * directly: it has the same name on every family.
+ *============================================================================*/
+
+#if defined(UART_STREAM_FAMILY_HEADER)
+#include UART_STREAM_FAMILY_HEADER
+#elif defined(STM32G0)
+#include "uart_stream_family_g0.h"
+#elif defined(STM32G4)
+#include "uart_stream_family_g4.h"
+#elif defined(STM32F1)
+#include "uart_stream_family_f1.h"
+#else
+#error "uart_stream: no family header for this STM32 -- define UART_STREAM_FAMILY_HEADER in uart_stream_config.h (see uart_stream.c)"
+#endif
+
+#if !defined(UART_STREAM_REG_STATUS) || !defined(UART_STREAM_REG_RX_DATA) \
+    || !defined(UART_STREAM_REG_TX_DATA) || !defined(UART_STREAM_SR_RXNE)  \
+    || !defined(UART_STREAM_SR_TXE) || !defined(UART_STREAM_SR_TC)         \
+    || !defined(UART_STREAM_SR_ERRORS) || !defined(UART_STREAM_CR1_RXNEIE) \
+    || !defined(UART_STREAM_CR1_TXEIE) || !defined(UART_STREAM_IS_LPUART)  \
+    || !defined(UART_STREAM_IS_OVER8)
+#error "uart_stream: family header is incomplete -- see the CONTRACT in uart_stream.c"
+#endif
+
+/*==============================================================================
  * Module state
  *============================================================================*/
 
@@ -96,7 +152,7 @@ static uart_stream_instance_t *p_x_uart_stream_valid(uart_stream_h_t h_stream)
  */
 static inline void v_uart_stream_tx_arm(uart_stream_instance_t *p_x_inst)
 {
-    p_x_inst->p_x_huart->Instance->CR1 |= USART_CR1_TXEIE_TXFNFIE;
+    p_x_inst->p_x_huart->Instance->CR1 |= UART_STREAM_CR1_TXEIE;
 }
 
 /**
@@ -113,22 +169,20 @@ static inline void v_uart_stream_tx_arm(uart_stream_instance_t *p_x_inst)
  *       byte would stall higher-priority interrupts.
  */
 /*
- * PORT BOUNDARY -- family-specific register surface.
- *
- * Everything below assumes the FIFO-capable USART IP (see uart_stream.h,
- * "STM32-family portability"). A port to a legacy USARTv1 family (F1/F2/F4/F7/
- * L1) remaps ONLY these tokens, all confined to this function:
- *   registers   : ISR->SR, TDR->DR, RDR->DR   (CR1/ICR differ too)
- *   RX ready    : USART_ISR_RXNE_RXFNE   -> USART_SR_RXNE
- *   TX ready    : USART_ISR_TXE_TXFNF    -> USART_SR_TXE
- *   errors      : USART_ISR_ORE/FE/NE/PE -> USART_SR_ORE/FE/NE/PE (SR read-clears)
- *   TX arm bit  : USART_CR1_TXEIE_TXFNFIE (see v_uart_stream_tx_arm)
- * The logic itself does not change.
+ * Register access goes through the family header's UART_STREAM_* names (see the
+ * selector at the top of this file), so this routine is the same on every
+ * family; "FIFO" below reads as "the one data register" on a FIFO-less IP.
  */
 static void v_uart_stream_service(uart_stream_instance_t *p_x_inst)
 {
     USART_TypeDef *p_x_reg = p_x_inst->p_x_huart->Instance;
-    uint32_t       u32_isr = p_x_reg->ISR;
+    uint32_t       u32_isr = UART_STREAM_REG_STATUS(p_x_reg);
+
+    /* Error bits seen on ANY status read below, not just the last one. On the
+     * FIFO IP the flags are sticky until cleared, so this changes nothing there;
+     * on the legacy IP (F1) the RX drain's own "read status, read data" sequence
+     * clears them, so the last read alone would usually miss them. */
+    uint32_t       u32_err = u32_isr & UART_STREAM_SR_ERRORS;
 
     /* Diagnostic: one unconditional bump per real servicing of this instance.
      * Free-running, wraps at 2^32, never checked -- it is the wiring tripwire
@@ -137,20 +191,21 @@ static void v_uart_stream_service(uart_stream_instance_t *p_x_inst)
 
     /* RX: drain while the FIFO has data. Status is re-read only after a byte is
      * actually taken, so the exit iteration costs no extra register access. */
-    while ((u32_isr & USART_ISR_RXNE_RXFNE) != 0U)
+    while ((u32_isr & UART_STREAM_SR_RXNE) != 0U)
     {
-        uint8_t u8_byte = (uint8_t) p_x_reg->RDR;
+        uint8_t u8_byte = (uint8_t) UART_STREAM_REG_RX_DATA(p_x_reg);
 
         if (!b_queue_enqueue_isr(&p_x_inst->x_rx_queue, u8_byte))
         {
             p_x_inst->u32_error_count++;    /* ring full - byte lost */
         }
-        u32_isr = p_x_reg->ISR;
+        u32_isr  = UART_STREAM_REG_STATUS(p_x_reg);
+        u32_err |= u32_isr & UART_STREAM_SR_ERRORS;
     }
 
     /* TX: fill while the FIFO has room and the ring has data. The register test
      * comes first so a clear TXE short-circuits before touching the ring. */
-    while (((u32_isr & USART_ISR_TXE_TXFNF) != 0U)
+    while (((u32_isr & UART_STREAM_SR_TXE) != 0U)
            && !b_queue_is_empty(&p_x_inst->x_tx_queue))
     {
         int16_t i16_byte = i16_queue_dequeue_isr(&p_x_inst->x_tx_queue);
@@ -159,21 +214,22 @@ static void v_uart_stream_service(uart_stream_instance_t *p_x_inst)
         {
             break;                          /* raced empty; nothing to send */
         }
-        p_x_reg->TDR = (uint8_t) i16_byte;
-        u32_isr = p_x_reg->ISR;
+        UART_STREAM_REG_TX_DATA(p_x_reg) = (uint8_t) i16_byte;
+        u32_isr  = UART_STREAM_REG_STATUS(p_x_reg);
+        u32_err |= u32_isr & UART_STREAM_SR_ERRORS;
     }
 
     /* Errors: clear and count. Never disable the UART - that is the entire
      * reason this driver owns the vector instead of HAL. */
-    if ((u32_isr & (USART_ISR_ORE | USART_ISR_FE | USART_ISR_NE | USART_ISR_PE)) != 0U)
+    if (u32_err != 0U)
     {
-        p_x_reg->ICR = (USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF);
+        v_uart_stream_family_clear_errors(p_x_reg);
         p_x_inst->u32_error_count++;
     }
 
     if (b_queue_is_empty(&p_x_inst->x_tx_queue))
     {
-        p_x_reg->CR1 &= ~USART_CR1_TXEIE_TXFNFIE;
+        p_x_reg->CR1 &= ~UART_STREAM_CR1_TXEIE;
     }
 }
 
@@ -244,7 +300,7 @@ uart_stream_h_t x_uart_stream_init(UART_HandleTypeDef *p_x_huart,
 
     /* Interrupt sources first, then the vector: nothing can fire until the
      * instance above is fully populated. */
-    p_x_huart->Instance->CR1 |= USART_CR1_RXNEIE_RXFNEIE;
+    p_x_huart->Instance->CR1 |= UART_STREAM_CR1_RXNEIE;
     p_x_huart->Instance->CR1 |= USART_CR1_UE;
     NVIC_EnableIRQ(e_irqn);
 
@@ -261,7 +317,7 @@ void v_uart_stream_deinit(uart_stream_h_t h_stream)
     }
 
     p_x_inst->p_x_huart->Instance->CR1 &=
-        ~(USART_CR1_RXNEIE_RXFNEIE | USART_CR1_TXEIE_TXFNFIE);
+        ~(UART_STREAM_CR1_RXNEIE | UART_STREAM_CR1_TXEIE);
 
     /* The NVIC channel stays enabled on purpose: on shared vectors, disabling
      * it here would also silence HAL's service of the other peripherals. */
@@ -295,8 +351,9 @@ bool b_uart_stream_service_uart(UART_HandleTypeDef *p_x_huart)
     if (p_x_inst == NULL)
     {
         /* Not ours. Hand it straight to HAL - no pre-filter, because
-         * HAL_UART_IRQHandler() opens by reading ISR/CR1/CR3 and testing
-         * exactly that; duplicating it would pay for the same reads twice. */
+         * HAL_UART_IRQHandler() opens by reading the status and control
+         * registers and testing exactly that; duplicating it would pay for the
+         * same reads twice. */
         HAL_UART_IRQHandler(p_x_huart);
         return false;
     }
@@ -304,9 +361,8 @@ bool b_uart_stream_service_uart(UART_HandleTypeDef *p_x_huart)
     /* Ours. Skip the service call when a sibling on this shared vector was the
      * one that fired - but return true regardless, so the caller never hands an
      * owned UART to HAL. */
-    if ((p_x_huart->Instance->ISR
-         & (USART_ISR_RXNE_RXFNE | USART_ISR_TXE_TXFNF
-            | USART_ISR_ORE | USART_ISR_FE | USART_ISR_NE | USART_ISR_PE)) != 0U)
+    if ((UART_STREAM_REG_STATUS(p_x_huart->Instance)
+         & (UART_STREAM_SR_RXNE | UART_STREAM_SR_TXE | UART_STREAM_SR_ERRORS)) != 0U)
     {
         v_uart_stream_service(p_x_inst);
     }
@@ -471,13 +527,13 @@ void v_uart_stream_tx_flush_timeout(uart_stream_h_t h_stream,
     }
 
     u32_start = HAL_GetTick();
-    while (((p_x_reg->ISR & USART_ISR_TC) == 0U)
+    while (((UART_STREAM_REG_STATUS(p_x_reg) & UART_STREAM_SR_TC) == 0U)
            && ((HAL_GetTick() - u32_start) < u32_tc_timeout_ms))
     {
         /* spin */
     }
 
-    p_x_reg->ICR = USART_ICR_TCCF;
+    v_uart_stream_family_clear_tc(p_x_reg);
 }
 
 void v_uart_stream_tx_flush(uart_stream_h_t h_stream)
@@ -486,31 +542,10 @@ void v_uart_stream_tx_flush(uart_stream_h_t h_stream)
 }
 
 /*
- * Which kernel clock feeds this instance. This is a FAMILY PORT BOUNDARY of the same
- * class as the register surface in v_uart_stream_service: instances with an
- * independent clock mux are asked via HAL_RCCEx_GetPeriphCLKFreq, and the rest
- * run from PCLK1. A port to another family revisits the selector list only.
+ * The kernel clock feeding an instance is family-specific (which instances have
+ * an independent clock mux, and which bus the rest hang off), so both baud
+ * calls below ask the family header: u32_uart_stream_family_kernel_clock().
  */
-static uint32_t u32_uart_stream_kernel_clock(USART_TypeDef *p_x_reg)
-{
-    uint32_t u32_sel = 0U;
-
-    if (p_x_reg == USART1)              { u32_sel = RCC_PERIPHCLK_USART1;  }
-    else if (p_x_reg == USART2)         { u32_sel = RCC_PERIPHCLK_USART2;  }
-#if defined(USART3)
-    else if (p_x_reg == USART3)         { u32_sel = RCC_PERIPHCLK_USART3;  }
-#endif
-#if defined(LPUART1)
-    else if (p_x_reg == LPUART1)        { u32_sel = RCC_PERIPHCLK_LPUART1; }
-#endif
-#if defined(LPUART2)
-    else if (p_x_reg == LPUART2)        { u32_sel = RCC_PERIPHCLK_LPUART2; }
-#endif
-    else                                { u32_sel = 0U;                   }
-
-    return (u32_sel != 0U) ? HAL_RCCEx_GetPeriphCLKFreq(u32_sel)
-                           : HAL_RCC_GetPCLK1Freq();
-}
 
 uint32_t u32_uart_stream_get_baud(uart_stream_h_t h_stream)
 {
@@ -530,14 +565,14 @@ uint32_t u32_uart_stream_get_baud(uart_stream_h_t h_stream)
     {
         return 0U;
     }
-    u32_fck = u32_uart_stream_kernel_clock(p_x_reg);
+    u32_fck = u32_uart_stream_family_kernel_clock(p_x_reg);
 
-    if (IS_LPUART_INSTANCE(p_x_reg))
+    if (UART_STREAM_IS_LPUART(p_x_reg))
     {
         /* LPUARTDIV is fixed-point: baud = 256 * fck / BRR. */
         return (uint32_t) (((uint64_t) u32_fck * 256U) / u32_brr);
     }
-    if ((p_x_reg->CR1 & USART_CR1_OVER8) != 0U)
+    if (UART_STREAM_IS_OVER8(p_x_reg))
     {
         /* Oversampling by 8 parks USARTDIV[3:1] in BRR[2:0]. */
         u32_div = (u32_brr & 0xFFF0U) | ((u32_brr & 0x0007U) << 1U);
@@ -560,9 +595,9 @@ uint32_t u32_uart_stream_set_baud(uart_stream_h_t h_stream, uint32_t u32_baud)
         return 0U;
     }
     p_x_reg = p_x_inst->p_x_huart->Instance;
-    u32_fck = u32_uart_stream_kernel_clock(p_x_reg);
+    u32_fck = u32_uart_stream_family_kernel_clock(p_x_reg);
 
-    if (IS_LPUART_INSTANCE(p_x_reg))
+    if (UART_STREAM_IS_LPUART(p_x_reg))
     {
         u32_brr = (uint32_t) ((((uint64_t) u32_fck * 256U) + (u32_baud / 2U))
                               / u32_baud);
@@ -571,7 +606,7 @@ uint32_t u32_uart_stream_set_baud(uart_stream_h_t h_stream, uint32_t u32_baud)
             return 0U;
         }
     }
-    else if ((p_x_reg->CR1 & USART_CR1_OVER8) != 0U)
+    else if (UART_STREAM_IS_OVER8(p_x_reg))
     {
         u32_div = ((2U * u32_fck) + (u32_baud / 2U)) / u32_baud;
         u32_brr = (u32_div & 0xFFF0U) | ((u32_div & 0x000FU) >> 1U);
@@ -707,7 +742,7 @@ bool b_uart_stream_is_tx_busy(uart_stream_h_t h_stream)
     {
         return true;
     }
-    return ((p_x_inst->p_x_huart->Instance->ISR & USART_ISR_TC) == 0U);
+    return ((UART_STREAM_REG_STATUS(p_x_inst->p_x_huart->Instance) & UART_STREAM_SR_TC) == 0U);
 }
 
 uart_stream_instance_t *p_x_uart_stream_get_instance(uart_stream_h_t h_stream)
